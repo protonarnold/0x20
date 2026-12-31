@@ -450,6 +450,7 @@ let testLog = [];  // the tests you have seen, so you can go back to one
 let logIndex = -1; // which entry of testLog is on screen
 let lastRow = -1;  // line the caret was on
 let caretTimer = null;
+let keyLog = []; // when each key was pressed, for the rhythm view
 let samples = [], lastSampleKeys = 0; // one point per second, for the results graph
 
 function randomWords(n) {
@@ -534,6 +535,7 @@ function newTest(reuse) {
   samples = [];
   lastSampleKeys = 0;
   misses = {};
+  keyLog = [];
   document.body.classList.remove("typing");
 
   let source = reuse; // set when coming back to an earlier test
@@ -659,6 +661,45 @@ function saveResult(record) {
     () => { cloudRecords = cloudRecords.filter((r) => r !== record); return false; });
 }
 
+// Rhythm: how even your key timing was, your slowest letter pairs, and a "piano roll" with one tick per key press
+function rhythmStats() {
+  const gaps = [];
+  const pairs = {};
+  for (let i = 1; i < keyLog.length; i++) {
+    const gap = keyLog[i].t - keyLog[i - 1].t;
+    if (gap <= 0 || gap > 1500) continue; // a pause is not rhythm
+    gaps.push(gap);
+    const pair = (keyLog[i - 1].ch + keyLog[i].ch).toLowerCase();
+    if (/^[a-z]{2}$/.test(pair) && keyLog[i].ok) {
+      const p = pairs[pair] = pairs[pair] || { sum: 0, n: 0 };
+      p.sum += gap;
+      p.n++;
+    }
+  }
+  if (gaps.length < 8) return null;
+  const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+  const sd = Math.sqrt(gaps.reduce((a, b) => a + (b - mean) * (b - mean), 0) / gaps.length);
+  const slowest = Object.entries(pairs).map(([k, p]) => [k, p.sum / p.n]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return { steady: Math.round(100 * Math.max(0, 1 - sd / mean / 1.2)), slowest };
+}
+
+function drawRhythm() {
+  const svg = $("r-rhythm");
+  const note = $("r-rhythm-note");
+  const r = rhythmStats();
+  svg.hidden = note.hidden = !r;
+  if (!r) return;
+  const end = Math.max(1, keyLog[keyLog.length - 1].t);
+  svg.innerHTML = keyLog.map((k, i) => {
+    const gap = i ? Math.max(60, Math.min(600, k.t - keyLog[i - 1].t)) : 300; // faster keys make taller ticks
+    const h = Math.round(6 + 44 * (140 / Math.max(140, gap)));
+    const x = (4 + (k.t / end) * 592).toFixed(1);
+    return '<line class="' + (k.ok ? "k-ok" : "k-bad") + '" x1="' + x + '" x2="' + x + '" y1="54" y2="' + (54 - h) + '"/>';
+  }).join("");
+  note.title = "How even your key timing was. Higher means steadier. Pauses over 1.5 seconds are ignored.";
+  note.textContent = "rhythm " + r.steady + "/100" + (r.slowest.length ? " \u00b7 slowest pairs: " + r.slowest.map((p) => p[0] + " " + Math.round(p[1]) + "ms").join(", ") : "");
+}
+
 function finish(stoppedTyping) {
   if (finished) return; // a test can only be finished and saved once
   finished = true;
@@ -719,6 +760,7 @@ function finish(stoppedTyping) {
   showPB(isPB, isPB ? round2(wpm - prevBest) : 0);
   $("r-author").textContent = mode.type === "quote" ? "\u2014 written by " + words.author : ""; afterResult();
   drawGraph(samples.concat({ wpm, raw: rawWpm }));
+  drawRhythm();
   const noteFor = (ok) => (ok
     ? "Saved to " + user + "'s stats."
     : "Could not save this result. Check that you are logged in and connected.");
@@ -848,8 +890,10 @@ function typeKey(key) {
 
   playClick(isSpace);
   totalKeys++;
+  const stamp = Math.round(performance.now() - startTime);
 
   if (isExtra) {
+    keyLog.push({ t: stamp, ok: false, ch: key });
     // An extra letter after the end of the word: a mistake, shown in red after the word. Press space to move on.
     const extra = document.createElement("span");
     extra.className = "extra";
@@ -864,12 +908,14 @@ function typeKey(key) {
   letters[pos].classList.remove("current", "wrong");
   if (isSpace && pos < wordEnd) {
     // Space in the middle of a word skips the rest of it, like Monkeytype
+    keyLog.push({ t: stamp, ok: true, ch: key });
     correctKeys++;
     for (let i = pos; i < wordEnd; i++) letters[i].classList.add("skipped");
     if (wordEnd < target.length) letters[wordEnd].classList.add("correct");
     pos = Math.min(wordEnd + 1, target.length);
   } else {
     const right = key === target[pos];
+    keyLog.push({ t: stamp, ok: right, ch: key });
     if (right) correctKeys++;
     else noteMiss(target[pos]);
     letters[pos].classList.add(right ? "correct" : "wrong");
@@ -992,7 +1038,7 @@ addGlide($("tools"));
 addGlide($("nav"));
 
 // ===== Start =====
-$("ver").textContent += " \u00b7 code v33";
+$("ver").textContent += " \u00b7 code v34";
 window.addEventListener("resize", scrollToCaret);
 document.fonts.ready.then(scrollToCaret);
 
